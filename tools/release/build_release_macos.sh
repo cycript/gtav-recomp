@@ -42,21 +42,8 @@ cmake -S "$R/loader" -B "$B/launcher" -G Ninja $MAC "-DCMAKE_CXX_FLAGS=$F" "-DCM
 cmake --build "$B/launcher" -j "$J"
 IOS_ARGS=
 if [ "${IOS_SHELL:-0}" = 1 ]; then
-  IOS="-DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64
-       -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++"
-  FI="-mcpu=apple-a14 -ffile-prefix-map=$R=."
-  ISDK=$R/rexglue-sdk/out/install/ios-rel
-  (cd "$R/rexglue-sdk" &&
-    cmake -S . -B out/build/ios-rel -G Ninja $IOS "-DCMAKE_C_FLAGS=$FI" "-DCMAKE_CXX_FLAGS=$FI" \
-      -DCMAKE_CXX_STANDARD=23 -DREXGLUE_ENABLE_TRACY=OFF -DREXGLUE_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$ISDK" &&
-    cmake --build out/build/ios-rel -j "$J" &&
-    cmake --install out/build/ios-rel)
-  # The install registers itself as a CMake package: a Mac configure could pick up the iOS SDK.
-  grep -l "ios-rel" "$HOME"/.cmake/packages/rexglue/* 2>/dev/null | xargs rm -f
-  cmake -S "$R/gtav" -B "$B/ios-shell" -G Ninja $IOS "-DCMAKE_CXX_FLAGS=$FI" -DCMAKE_PREFIX_PATH="$ISDK" \
-    -DCMAKE_FIND_ROOT_PATH="$ISDK" -DGTAV_GAME_DLL=ON
-  cmake --build "$B/ios-shell" -j "$J"
-  GTAV_SHELL="$B/ios-shell/gtav_fast.app/gtav_fast" GTAV_IOS_SDK="$ISDK" "$R/tools/ios/make_shell.sh" "$B/ios-shell-app"
+  rm -rf "$R/rexglue-sdk/out/install/ios-rel"  # a release always rebuilds the iOS SDK runtime
+  JOBS=$J "$R/tools/ios/build_shell.sh" "$B"
   IOS_ARGS="--ios-shell $B/ios-shell-app"
 fi
 python3 "$R/tools/release/make_release_macos.py" "$OUT" --llvm "$LLVM" --licenses "$LIC" \

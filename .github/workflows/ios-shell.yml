@@ -1,0 +1,39 @@
+# The iPhone shell (the packages' ios/ folder, no game code) on a GitHub macOS runner, for
+# Windows / Linux machines without a Mac: tools/ios/ci_sources.sh + tools/ios/build_shell.sh.
+# Put the artifact's ios/ folder into a Windows or Linux package, then Build for iPhone there.
+name: iOS shell
+on:
+  push:
+    branches: [windows-0.5]
+    paths-ignore: ['docs/**', '**.md']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  shell:
+    runs-on: macos-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          brew install ninja
+          cmake --version
+      - name: Upstream sources and patches
+        run: tools/ios/ci_sources.sh "$RUNNER_TEMP/ci"
+      - name: iOS SDK runtime cache
+        uses: actions/cache@v4
+        with:
+          path: rexglue-sdk/out/install/ios-rel
+          key: ios-sdk-${{ hashFiles('rexglue-sdk-gtav-linux.patch', 'sdl3-gtav.patch', 'ffmpeg-gtav.patch', 'tools/ios/build_shell.sh') }}
+      - name: Build the shell
+        run: JOBS=$(sysctl -n hw.ncpu) MOLTENVK_FW="$RUNNER_TEMP/ci/moltenvk" tools/ios/build_shell.sh build/ci
+      - name: Same game interface as the released shell
+        # Build for iPhone links the player's game library against this interface.
+        run: diff -r "$RUNNER_TEMP/ci/upstream-ios/interface" build/ci/ios-shell-app/interface
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-shell
+          path: build/ci/ios-shell-app
+          retention-days: 30
