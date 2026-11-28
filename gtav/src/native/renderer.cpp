@@ -178,6 +178,10 @@ const int g_mvk_precise_math = setenv("MVK_CONFIG_FAST_MATH_ENABLED", "0", 0);
 // with more threads this way (fewer frames shown from the hold, see gtav_native_hold_lost_frames).
 const int g_mvk_concurrent_compile = setenv("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", "1", 0);
 #if TARGET_OS_IPHONE
+// The MetalFX command buffer goes on the queue right after the frame's vkQueueSubmit returns: that
+// is only after the frame's Metal work when MoltenVK commits on the calling thread (its default;
+// pinned, the bundled MoltenVK is a prebuilt).
+const int g_mvk_synchronous_submits = setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "1", 1);
 // GTAV_IOS_CLEAR_METAL_CACHE=1 (test): start as on a first launch, to measure the compile storm and
 // what the hold and the warm-up make of it. Metal's shader cache of this app is removed here,
 // before anything can have opened it; the saved Vulkan pipeline cache is then not loaded either.
