@@ -40,3 +40,32 @@ int memcmp(const void* a, const void* b, size_t n) {
 }
 
 }  // extern "C"
+
+#ifdef _WIN32
+// Windows x64 stack probe: clang calls __chkstk (size in rax) before a frame of more than a page,
+// and since the guest registers became C++ locals a few generated functions have one. It touches
+// every page from the caller's rsp down, in order, so the guard page commits the stack as it goes;
+// the caller moves rsp itself. Every register is preserved (compiler-rt's ___chkstk_ms).
+__asm__(
+    ".text\n"
+    ".globl __chkstk\n"
+    ".p2align 4\n"
+    "__chkstk:\n"
+    "  push %rcx\n"
+    "  push %rax\n"
+    "  lea 24(%rsp), %rcx\n"
+    "  cmp $0x1000, %rax\n"
+    "  jb 2f\n"
+    "1:\n"
+    "  sub $0x1000, %rcx\n"
+    "  test %rcx, (%rcx)\n"
+    "  sub $0x1000, %rax\n"
+    "  cmp $0x1000, %rax\n"
+    "  ja 1b\n"
+    "2:\n"
+    "  sub %rax, %rcx\n"
+    "  test %rcx, (%rcx)\n"
+    "  pop %rax\n"
+    "  pop %rcx\n"
+    "  ret\n");
+#endif

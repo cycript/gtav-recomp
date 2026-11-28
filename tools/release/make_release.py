@@ -18,7 +18,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]  # E:\gtav-native
 BUILD = REPO / "build-dll"
-SDK = Path(r"E:\gtav-rex\rexglue-sdk")
+SDK = Path(os.environ.get("GTAV_SDK_DIR", r"E:\gtav-rex\rexglue-sdk"))
 SDK_BIN = SDK / "out" / "install" / "win-amd64" / "bin"
 XR = REPO / "thirdparty" / "XenosRecomp"
 MARKER = "gtav_release.txt"

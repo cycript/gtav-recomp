@@ -6,6 +6,9 @@
 
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
+#ifdef _WIN32
+#include <intrin.h>
+#endif
 #define GTAV_SWAP16_TARGET __attribute__((target("ssse3")))
 namespace gtav::native {
 GTAV_SWAP16_TARGET inline void Swap16Bytes(uint8_t* out, const uint8_t* in, uint32_t unit) {
@@ -26,7 +29,12 @@ __attribute__((target("avx2"))) inline void SwapWordsAvx2(uint8_t* out, const ui
   for (; i < bytes; i += 16) Swap16Bytes(out + i, in + i, 4);
 }
 GTAV_SWAP16_TARGET inline void SwapWords(uint8_t* out, const uint8_t* in, uint32_t bytes) {
+#ifdef _WIN32
+  // __builtin_cpu_supports needs compiler-rt's __cpu_model, which MSVC-target links don't have.
+  static const bool avx2 = [] { int registers[4]; __cpuidex(registers, 7, 0); return (registers[1] & (1 << 5)) != 0; }();
+#else
   static const bool avx2 = __builtin_cpu_supports("avx2");
+#endif
   if (avx2) return SwapWordsAvx2(out, in, bytes);
   for (uint32_t i = 0; i < bytes; i += 16) Swap16Bytes(out + i, in + i, 4);
 }
