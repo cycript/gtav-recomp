@@ -2748,6 +2748,14 @@ struct Backend::Impl {
                 available(), released, kMinIdleFrames, freed, textures_evicted, textures.size());
   }
 
+  std::vector<std::unique_ptr<RenderTextureView>> owned_views;  // TextureDescriptor's
+  uint32_t TextureDescriptor(RenderTexture* texture, RenderFormat format) {
+    auto& view = owned_views.emplace_back(texture->createTextureView(RenderTextureViewDesc::Texture2D(format)));
+    const uint32_t descriptor = AllocDescriptor();
+    texture_set->setTexture(descriptor, texture, RenderTextureLayout::SHADER_READ, view.get());
+    return descriptor;
+  }
+
   uint32_t AllocDescriptor() {
     if (!free_descriptors.empty()) {
       uint32_t d = free_descriptors.back();
@@ -7486,6 +7494,12 @@ void Backend::DrawCounter(RenderCommandList* list, uint32_t value, int32_t x, in
 void Backend::Blit(RenderCommandList* list, uint32_t descriptor, RenderFormat target_format) {
   impl_->BlitTo(list, descriptor, target_format);
 }
+
+uint32_t Backend::TextureDescriptor(RenderTexture* texture, RenderFormat format) {
+  return impl_->TextureDescriptor(texture, format);
+}
+
+float Backend::RenderScale() const { return impl_->rs; }
 
 void Backend::WriteDump() {
   auto& s = *impl_;

@@ -88,6 +88,10 @@ class Backend {
 
   // Draws `descriptor` (a 2D texture in the heap) over the bound framebuffer.
   void Blit(plume::RenderCommandList* list, uint32_t descriptor, plume::RenderFormat target_format);
+  // A heap descriptor for a 2D texture the renderer owns, sampled in SHADER_READ.
+  uint32_t TextureDescriptor(plume::RenderTexture* texture, plume::RenderFormat format);
+  // --gtav_native_render_scale as applied: full-width targets are 1280 times this.
+  float RenderScale() const;
 
   // Draws `value` as an on-screen counter with its top-left corner at (x, y).
   void DrawCounter(plume::RenderCommandList* list, uint32_t value, int32_t x, int32_t y, uint32_t scale,

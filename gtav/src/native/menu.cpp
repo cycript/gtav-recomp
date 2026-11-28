@@ -73,9 +73,9 @@ constexpr const char* kSettings[] = {
 #if GTAV_MENU_PHONE
     "gtav_native_cube_every",
 #endif
+    "gtav_native_render_scale",
 #if !GTAV_MENU_PHONE
     "gtav_fullscreen",
-    "gtav_native_render_scale",
     "mnk_mouse",
     "mnk_sensitivity",
     "audio_force_stereo",
@@ -281,9 +281,10 @@ void Build(uint32_t fps, double frame_ms) {
       changed = true;
     }
   };
-#if !GTAV_MENU_PHONE
   auto display_settings = [&] {
+#if !GTAV_MENU_PHONE
     check("Fullscreen", "gtav_fullscreen", "Borderless fullscreen at the desktop resolution. F11 or Alt+Enter also toggle it.");
+#endif
     // The game renders at 1280x720 on the Xbox; the native renderer can draw its 3D passes at a
     // multiple of that. Read once at start (render targets are made at that size).
     static const double kScales[] = {0.75, 1.0, 1.5, 2.0};
@@ -302,7 +303,6 @@ void Build(uint32_t fps, double frame_ms) {
                         "Takes effect the next time the game starts.");
     if (std::abs(now - started) > 0.01) ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "Restart the game to apply the new resolution.");
   };
-#endif
   auto pacing = [&] {
     check(GTAV_MENU_PHONE ? "30 fps in vehicles" : "30 fps in vehicles (Xbox handling)", "gtav_vehicle_30fps",
           "Driving and flying are tuned for the Xbox's 30 fps: above it steering and handling get too fast.\n"
@@ -425,6 +425,7 @@ void Build(uint32_t fps, double frame_ms) {
   ImGui::Columns(2, "phone", false);
   presets();
   frame_rate();
+  display_settings();
   pacing();
   ImGui::NextColumn();
   check("Touch controls", "gtav_touch_controls", "The on-screen gamepad (hidden while a controller is connected).");

@@ -494,9 +494,9 @@ if(GTAV_IOS)
     # Setup screen: installs the game data on the phone with the PC/Mac installer's copy stages.
     enable_language(OBJCXX)
     target_sources(gtav PRIVATE src/ios_setup.mm ../loader/src/install.cpp ../loader/src/sources.cpp
-                               src/native/adreno_shader_fix.cpp)
-    set_source_files_properties(src/ios_setup.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    target_link_libraries(gtav PRIVATE "-framework UIKit" "-framework UniformTypeIdentifiers")
+                               src/native/adreno_shader_fix.cpp src/native/metalfx.mm)
+    set_source_files_properties(src/ios_setup.mm src/native/metalfx.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(gtav PRIVATE "-framework UIKit" "-framework UniformTypeIdentifiers" "-framework MetalFX")
 endif()
 
 # Bug reports name the build (bug_report.cpp).

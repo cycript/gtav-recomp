@@ -67,7 +67,15 @@ REXCVAR_DEFINE_DOUBLE(gtav_native_slow_gpu_ms, GTAV_SLOW_GPU_MS_DEFAULT, "GTAV",
 REXCVAR_DEFINE_BOOL(gtav_native_vsync, false, "GTAV", "Native renderer: wait for vertical sync when presenting (off by default: uncapped)");
 #if defined(__APPLE__) && TARGET_OS_IPHONE
 extern "C" long long gtav_ios_clear_metal_cache();  // ios_setup.mm; bytes removed
+#include "metalfx.h"
+#define GTAV_UPSCALE_DEFAULT true
+#else
+#define GTAV_UPSCALE_DEFAULT false
 #endif
+REXCVAR_DEFINE_BOOL(gtav_native_upscale, GTAV_UPSCALE_DEFAULT, "GTAV",
+                    "Native renderer: scale the frame to the window's picture through a target at the render size: "
+                    "MetalFX (spatial) on iOS, a bilinear blit elsewhere (tests the path). Read when the swap chain "
+                    "is made");
 REXCVAR_DEFINE_BOOL(gtav_native_exact_barriers, true, "GTAV",
                     "Native renderer: no TOP_OF_PIPE / BOTTOM_OF_PIPE next to other barrier stages (MoltenVK waits less)");
 #ifdef __ANDROID__
@@ -969,6 +977,16 @@ class Renderer {
 #endif
 
   void CreateFramebuffers() {
+    // The upscale targets follow the swap chain's size: made again on first use (the GPU is idle
+    // here, every caller retired the frames in flight).
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    metalfx_.reset();
+#endif
+    upscale_in_fb_.reset();
+    upscale_out_fb_.reset();
+    upscale_in_.reset();
+    upscale_out_.reset();
+    upscale_tried_ = false;
     framebuffers_.clear();
     if (swapchain_->isEmpty()) return;  // no images (surface lost or zero size)
     for (uint32_t i = 0; i < swapchain_->getTextureCount(); i++) {
@@ -980,6 +998,62 @@ class Renderer {
     }
     while (release_.size() < swapchain_->getTextureCount())
       release_.push_back(device_->createCommandSemaphore());
+  }
+
+  // The window's picture: the whole swap chain; on phones and tablets the 16:9 box in it.
+  plume::RenderViewport Picture(uint32_t w, uint32_t h) const {
+    float vw = float(w), vh = float(h);
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+    if (vw * 9.0f > vh * 16.0f) vw = vh * 16.0f / 9.0f; else vh = vw * 9.0f / 16.0f;
+#endif
+    return plume::RenderViewport((float(w) - vw) * 0.5f, (float(h) - vh) * 0.5f, vw, vh);
+  }
+
+  // --gtav_native_upscale targets for the current swap chain, made on first use; false: the present
+  // blits the frame itself (off, the picture not larger than the render size, or MetalFX unavailable).
+  bool UpscaleReady() {
+    if (upscale_tried_) return bool(upscale_out_);
+    upscale_tried_ = true;
+    if (!REXCVAR_GET(gtav_native_upscale) || !backend_ok_ || swapchain_->isEmpty()) return false;
+    const plume::RenderViewport picture = Picture(swapchain_->getWidth(), swapchain_->getHeight());
+    const float scale = backend_.RenderScale();
+    upscale_in_w_ = uint32_t(1280.0f * scale + 0.5f);
+    upscale_in_h_ = uint32_t(720.0f * scale + 0.5f);
+    upscale_out_w_ = uint32_t(picture.width + 0.5f);
+    upscale_out_h_ = uint32_t(picture.height + 0.5f);
+    if (upscale_out_w_ <= upscale_in_w_ || upscale_out_h_ <= upscale_in_h_) {
+      REXLOG_INFO("[native] upscale: off, the picture ({}x{}) is not larger than the render size ({}x{})",
+                  upscale_out_w_, upscale_out_h_, upscale_in_w_, upscale_in_h_);
+      return false;
+    }
+    constexpr plume::RenderFormat kFormat = plume::RenderFormat::R8G8B8A8_UNORM;
+    upscale_in_ = device_->createTexture(plume::RenderTextureDesc::ColorTarget(upscale_in_w_, upscale_in_h_, kFormat));
+    upscale_out_ = device_->createTexture(plume::RenderTextureDesc::ColorTarget(
+        upscale_out_w_, upscale_out_h_, kFormat, {}, nullptr, plume::RenderTextureFlag::UNORDERED_ACCESS));
+    const plume::RenderTexture* color = upscale_in_.get();
+    plume::RenderFramebufferDesc fb;
+    fb.colorAttachments = &color;
+    fb.colorAttachmentsCount = 1;
+    upscale_in_fb_ = device_->createFramebuffer(fb);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    metalfx_ = std::make_unique<MetalFxUpscaler>();
+    if (!metalfx_->Create(device_.get(), queue_cmd_.get(), upscale_in_.get(), upscale_out_.get(), upscale_in_w_,
+                          upscale_in_h_, upscale_out_w_, upscale_out_h_)) {
+      metalfx_.reset();
+      upscale_in_fb_.reset();
+      upscale_in_.reset();
+      upscale_out_.reset();
+      return false;
+    }
+#else
+    color = upscale_out_.get();
+    upscale_out_fb_ = device_->createFramebuffer(fb);
+    upscale_in_descriptor_ = backend_.TextureDescriptor(upscale_in_.get(), kFormat);
+    REXLOG_INFO("[native] upscale: {}x{} -> {}x{} (bilinear blit)", upscale_in_w_, upscale_in_h_, upscale_out_w_,
+                upscale_out_h_);
+#endif
+    upscale_out_descriptor_ = backend_.TextureDescriptor(upscale_out_.get(), kFormat);
+    return true;
   }
 
   // Vulkan pipeline cache, persisted next to the exe so pipelines compiled once load in about a
@@ -1505,22 +1579,52 @@ class Renderer {
     // swap chain image (MoltenVK: ~4 ms of GPU idle per frame on the M1).
     auto record_end = std::chrono::steady_clock::now();
     const double record_cpu_end = ThreadCpuMs();
+    const bool upscale = front && UpscaleReady();
     {
       // The frame's lists in order: the main one, then (record workers) one per later chunk.
       std::vector<plume::RenderCommandList*> lists;
       if (deferred) lists = deferred_->Lists();
       else lists.push_back(list_);
+      if (upscale) {
+        // --gtav_native_upscale: the frame into the render-size target, then scaled into the
+        // picture-size one (iOS: by MetalFX, after this submission), which the present samples.
+        plume::RenderCommandList* last = lists.back();
+        constexpr plume::RenderFormat kFormat = plume::RenderFormat::R8G8B8A8_UNORM;
+        last->barriers(plume::RenderBarrierStage::GRAPHICS,
+                       plume::RenderTextureBarrier(upscale_in_.get(), plume::RenderTextureLayout::COLOR_WRITE));
+        last->setFramebuffer(upscale_in_fb_.get());
+        last->setViewports(plume::RenderViewport(0, 0, float(upscale_in_w_), float(upscale_in_h_)));
+        last->setScissors(plume::RenderRect(0, 0, int32_t(upscale_in_w_), int32_t(upscale_in_h_)));
+        backend_.Blit(last, front_descriptor, kFormat);
+        last->barriers(plume::RenderBarrierStage::GRAPHICS,
+                       plume::RenderTextureBarrier(upscale_in_.get(), plume::RenderTextureLayout::SHADER_READ));
+#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
+        last->barriers(plume::RenderBarrierStage::GRAPHICS,
+                       plume::RenderTextureBarrier(upscale_out_.get(), plume::RenderTextureLayout::COLOR_WRITE));
+        last->setFramebuffer(upscale_out_fb_.get());
+        last->setViewports(plume::RenderViewport(0, 0, float(upscale_out_w_), float(upscale_out_h_)));
+        last->setScissors(plume::RenderRect(0, 0, int32_t(upscale_out_w_), int32_t(upscale_out_h_)));
+        backend_.Blit(last, upscale_in_descriptor_, kFormat);
+#endif
+        last->barriers(plume::RenderBarrierStage::GRAPHICS,
+                       plume::RenderTextureBarrier(upscale_out_.get(), plume::RenderTextureLayout::SHADER_READ));
+      }
       if (gpu_timed_[slot]) lists.back()->writeTimestamp(gpu_times_[slot].get(), 1);
       // Ended on the submit thread: vkEndCommandBuffer finalizes the whole frame's commands (~5%
       // of the render thread on the S23 FE's Adreno driver), and nothing records into these lists
       // again before their fence (the present list goes after them on the same thread).
-      submitter_.Push([this, lists = std::move(lists)] {
+      submitter_.Push([this, lists = std::move(lists), upscale] {
         std::vector<const plume::RenderCommandList*> submit;
         for (plume::RenderCommandList* l : lists) {
           l->end();
           submit.push_back(l);
         }
         queue_cmd_->executeCommandLists(submit.data(), uint32_t(submit.size()), nullptr, 0, nullptr, 0, nullptr);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+        if (upscale) metalfx_->Encode();
+#else
+        (void)upscale;
+#endif
       });
     }
     auto main_submit_end = std::chrono::steady_clock::now();
@@ -1601,19 +1705,16 @@ class Renderer {
     }
     if (key_replay_.exchange(false)) WriteReplay(frame.index);
     if (front) {
-#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
-      // Phone screens are wider than 16:9: keep the game's aspect ratio with black bars.
-      {
-        float fw = float(w), fh = float(h), vw = fw, vh = fh;
-        if (fw * 9.0f > fh * 16.0f) vw = fh * 16.0f / 9.0f; else vh = fw * 9.0f / 16.0f;
+      // Phone and tablet screens are not 16:9: the game's aspect ratio with black bars. The upscaled
+      // picture is copied 1:1 (whole pixels, same size).
+      const plume::RenderViewport picture = Picture(w, h);
+      if (picture.width < float(w) || picture.height < float(h))
         list_->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
-        list_->setViewports(plume::RenderViewport((fw - vw) * 0.5f, (fh - vh) * 0.5f, vw, vh));
-      }
-#endif
-      backend_.Blit(list_, front_descriptor, kSwapchainFormat);
-#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+      list_->setViewports(upscale ? plume::RenderViewport(float((w - upscale_out_w_) / 2), float((h - upscale_out_h_) / 2),
+                                                          float(upscale_out_w_), float(upscale_out_h_))
+                                  : picture);
+      backend_.Blit(list_, upscale ? upscale_out_descriptor_ : front_descriptor, kSwapchainFormat);
       list_->setViewports(plume::RenderViewport(0, 0, float(w), float(h)));
-#endif
     } else {
       list_->clearColor(0, plume::RenderColor(0.12f, 0.0f, 0.12f, 1.0f));
     }
@@ -2131,6 +2232,16 @@ class Renderer {
   std::unique_ptr<plume::RenderBuffer> readback_;
   std::unique_ptr<plume::RenderTexture> shot_tex_;
   std::unique_ptr<plume::RenderFramebuffer> shot_fb_;
+  // --gtav_native_upscale: the frame at its render size (in), scaled to the window's picture (out)
+  // between the frame's submission and the present's, which copies `out` 1:1 (UpscaleReady).
+  std::unique_ptr<plume::RenderTexture> upscale_in_, upscale_out_;
+  std::unique_ptr<plume::RenderFramebuffer> upscale_in_fb_, upscale_out_fb_;
+  uint32_t upscale_in_descriptor_ = 0, upscale_out_descriptor_ = 0;
+  uint32_t upscale_in_w_ = 0, upscale_in_h_ = 0, upscale_out_w_ = 0, upscale_out_h_ = 0;
+  bool upscale_tried_ = false;  // made, or found not possible, for the current swap chain
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+  std::unique_ptr<MetalFxUpscaler> metalfx_;
+#endif
   bool backend_ok_ = false;
   std::unordered_map<uint64_t, bool> have_shader_;
   uint64_t have_shader_generation_ = 0;
