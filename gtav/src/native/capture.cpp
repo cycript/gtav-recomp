@@ -12,6 +12,7 @@
 #include "paths.h"
 #include "renderer.h"
 #include "shaders.h"
+#include "textures.h"
 #include "xenos_regs.h"
 
 #include <unordered_map>
@@ -1297,6 +1298,14 @@ void OnResolve(uint32_t device, uint32_t flags, uint32_t rect, uint32_t dest_tex
     uint32_t& dword1 = r.dest_words[8];
     uint32_t physical = REX_KERNEL_MEMORY()->GetPhysicalAddress(dword1 & 0xFFFFF000);
     if (physical != UINT32_MAX) dword1 = (dword1 & 0xFFF) | (physical & 0xFFFFF000);
+    // (A destination the SDK cannot size, such as the faces of a cube, is checked over its first page.)
+    uint32_t ranges[4], footprint = 0;
+    if (!GuestTextureRanges(r.dest_words + 7, ranges, &footprint)) footprint = 4096;
+    if (footprint <= ResolveCommand::kMaxCheckedSize)
+      if (const uint8_t* dest = REX_KERNEL_MEMORY()->TranslatePhysical(dword1 & 0x1FFFF000)) {
+        r.dest_size = footprint;
+        r.dest_hash = XXH3_64bits(dest, footprint);
+      }
   }
   g_packet.commands.push_back({CommandKind::kResolve, uint32_t(g_packet.resolves.size()), WritePointer(device)});
   g_packet.resolves.push_back(r);

@@ -6337,9 +6337,15 @@ struct Backend::Impl {
   struct Writeback {
     uint32_t address;
     uint64_t offset, size;
+    uint64_t dest_hash;  // ResolveCommand::dest_hash, of dest_size bytes
+    uint32_t dest_size;
   };
   std::vector<Writeback> writebacks;
   bool writeback_resolves = false;  // set from --gtav_native=on in Init
+  // Hash and size of each destination as the last writeback left it: the guest bytes unchanged
+  // since the Resolve call, although an earlier writeback landed in between.
+  std::map<uint32_t, std::pair<uint64_t, uint32_t>> written_back_hashes;
+  uint32_t writeback_skip_address = 0, writeback_skips_logged = 0;
 
   // Occlusion queries (--gtav_native=on): one pool per frame in flight, read in FrameComplete.
   static constexpr uint32_t kMaxQueries = 1024;
@@ -6415,7 +6421,7 @@ struct Backend::Impl {
     }
   }
 
-  void QueueWriteback(RenderCommandList* list, ResolvedTexture& r, uint32_t address) {
+  void QueueWriteback(RenderCommandList* list, ResolvedTexture& r, uint32_t address, const ResolveCommand& rc) {
     if (!memory_pipeline || r.width * r.height > kWritebackMaxTexels) return;
     GuestLayout g;
     if (!GuestLayoutOf(r, &g)) return;
@@ -6453,7 +6459,9 @@ struct Backend::Impl {
       pending_writebacks.push_back({&r, address, offset, g});
     else
       WriteGuestLayout(list, r, g, writeback_buffer.get(), writeback_gpu + offset);
-    writebacks.push_back({address, offset, g.size});
+    writebacks.push_back({address, offset, g.size, rc.dest_hash, rc.dest_size});
+    // Tracked from now on, so that overlapping writebacks update it.
+    written_back_hashes.try_emplace(address, std::pair<uint64_t, uint32_t>{0, rc.dest_size});
   }
   struct PendingWriteback {
     ResolvedTexture* r;
@@ -6983,7 +6991,7 @@ struct Backend::Impl {
                               RenderTextureCopyLocation::Subresource(src->texture.get()), px, py, 0, &box);
     }
     if (!in_pass) Transition(list, dst.texture.get(), RenderTextureLayout::SHADER_READ);
-    if (writeback_resolves && !depth_resolve) QueueWriteback(list, dst, base);
+    if (writeback_resolves && !depth_resolve) QueueWriteback(list, dst, base, rc);
     if (dumping) {
       dump_log += fmt::format("resolve #{} target {} flags={:X} src={} -> {:08X} L{} F{} {}x{} rect={}:{},{}-{},{} point={}:{},{} "
                               "copy {},{}-{},{} at {},{} src {}x{}\n",
@@ -7473,7 +7481,30 @@ void Backend::FrameComplete(uint32_t slot) {
     const uint8_t* data = static_cast<const uint8_t*>(p.writeback_buffer->map());
     for (const auto& w : p.writebacks)
       if (uint8_t* guest = mem->TranslatePhysical(w.address)) {
+        // The hardware resolves before the game's next fence; this lands frames later. If the game
+        // wrote to the destination since the Resolve call, its bytes are newer: it freed the
+        // texture, and the texels overwrote the heap's free-list links in it (crash on pausing the
+        // prologue, issue #22). Destinations too large to check are written as before.
+        auto& tracked = impl_->written_back_hashes;
+        auto& [ours, ours_size] = tracked[w.address];
+        if (w.dest_size) {
+          const uint64_t now = XXH3_64bits(guest, w.dest_size);
+          if (now != w.dest_hash && (ours_size != w.dest_size || now != ours)) {
+            if (w.address != impl_->writeback_skip_address && impl_->writeback_skips_logged++ < 20)
+              REXLOG_INFO("[native] resolve writeback to {:08X} ({} bytes) skipped: the game wrote there after the resolve",
+                          w.address, w.size);
+            impl_->writeback_skip_address = w.address;
+            continue;
+          }
+          ours_size = w.dest_size;
+        }
         std::memcpy(guest, data + w.offset, w.size);
+        // Writebacks overlap (a larger resolve covers the start of the next one): every destination
+        // this one touched now holds our bytes, not the game's.
+        for (auto it = tracked.lower_bound(w.address - std::min(w.address, ResolveCommand::kMaxCheckedSize));
+             it != tracked.end() && it->first < w.address + w.size; ++it)
+          if (auto& [hash, size] = it->second; size && it->first + size > w.address)
+            hash = XXH3_64bits(mem->TranslatePhysical(it->first), size);
         write_watch::Touch(w.address, w.size);  // a physical-view write: no fault to see it
       }
     p.writeback_buffer->unmap();
