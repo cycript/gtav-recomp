@@ -940,11 +940,15 @@ index 698a418..165449e 100644
                  #ifdef UNLEASHED_RECOMP
                      specConstantsMask |= SPEC_CONSTANT_ALPHA_TO_COVERAGE;
  
-@@ -1832,7 +2058,9 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1832,7 +2058,13 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                      if (!hasMtxProjection)
                  #endif
                      {
 -                        out += "\toPos.xy += g_HalfPixelOffset * oPos.w;\n";
++                        // GTA V drops a primitive by moving its vertices to the clip-space origin
++                        // (dead rain drops): w then lies on both sides of 0 across a triangle and
++                        // the host clipper made screen-wide wedges from the centre. w = 1 keeps it a point.
++                        out += "\tif (all(oPos.xyz == 0.0)) oPos.w = 1.0;\n";
 +                        // GTA V: g_NdcScale/g_NdcOffset map screen-space positions (draws with
 +                        // the viewport transform disabled) to clip space; identity otherwise.
 +                        out += "\toPos.xy = oPos.xy * g_NdcScale + (g_HalfPixelOffset + g_NdcOffset) * oPos.w;\n";
