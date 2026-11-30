@@ -5190,7 +5190,7 @@ struct Backend::Impl {
         const bool inline_data = d.is_inline && e.stream == 0;
         if (tried[e.stream] || inline_data || sb.offset) continue;
         tried[e.stream] = true;
-        rec.raw[e.stream] = ResolvedMemory(list, sb.address);
+        rec.raw[e.stream] = ResolvedMemory(list, sb.address, sb.endian);
       }
       if (dumping) DumpIndirect(d, rec.raw);
     }
@@ -6181,6 +6181,7 @@ struct Backend::Impl {
   struct MemoryImage {
     std::unique_ptr<RenderBuffer> buffer;
     uint64_t gpu = 0, size = 0, serial = 0;
+    uint32_t endian = 0;  // byte order written (ResolvedMemory)
   };
   std::unordered_map<uint32_t, MemoryImage> memory_images;
 
@@ -6294,14 +6295,22 @@ struct Backend::Impl {
 
   // Device address of the guest-layout copy of the latest resolve to `address`, or 0 when there
   // is none (or its format is not handled): callers then read guest memory.
-  uint64_t ResolvedMemory(RenderCommandList* list, uint32_t address) {
+  // Written in the byte order of the vertex fetch that reads it (`endian`, its fetch constant's),
+  // not the destination texture's: the resolve's own copy endian is set by D3D in the command
+  // buffer and not captured, and the texture says 8in16 for 16-bit channels while the vertex
+  // fetches of the same memory say 8in32. In the texture's order every x/y and z/w pair of a
+  // 16_16_16_16_FLOAT resolve arrived swapped (11-30): the rain's particle state read each drop's
+  // height as its life, past the maximum life, so every drop faded out (no rain at all). The tiled
+  // lighting's per-tile data (16_16_16_16_FLOAT, same two endians) was read swapped as well.
+  uint64_t ResolvedMemory(RenderCommandList* list, uint32_t address, uint32_t endian) {
     auto latest = resolved_latest.find(address);
     if (latest == resolved_latest.end() || !memory_pipeline) return 0;
     ResolvedTexture& r = resolved[latest->second];
     GuestLayout g;
     if (!GuestLayoutOf(r, &g)) return 0;
+    g.endian = endian;
     auto& m = memory_images[address];
-    if (m.buffer && m.serial == r.serial && m.size >= g.size) return m.gpu;
+    if (m.buffer && m.serial == r.serial && m.endian == endian && m.size >= g.size) return m.gpu;
     if (!m.buffer || m.size < g.size) {
       if (m.buffer) dead_buffers.push_back(std::move(m.buffer));
       m.buffer = device->createBuffer(RenderBufferDesc::DefaultBuffer(
@@ -6310,6 +6319,7 @@ struct Backend::Impl {
       m.size = g.size;
     }
     m.serial = r.serial;
+    m.endian = endian;
     WriteGuestLayout(list, r, g, m.buffer.get(), m.gpu);
     if (dumping) {
       const uint64_t offset = (dump_raw_used + 255) & ~255ull;
