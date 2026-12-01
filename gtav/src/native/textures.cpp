@@ -492,6 +492,15 @@ bool DecodeGuestTexture(const uint32_t words[6], DecodedTexture* out) {
     }
   }
 
+  // Mip level addresses as the SDK texture caches lay them out: every level's storage is 4 KB
+  // aligned. TextureInfo::GetMipLocation adds the unaligned level sizes, so after a 1 KB 32x32 level
+  // of an 8-bit texture the packed tail was read 3 KB early (all zeros: the power lines' alpha mask,
+  // whose thin strips sample the smallest levels, made every wire invisible). The offsets inside
+  // the packed tail still come from GetMipLocation.
+  const auto layout = rex::graphics::texture_util::GetGuestTextureLayout(
+      info.dimension, fetch.pitch, width, height, 1, info.is_tiled, info.format, info.has_packed_mips, true,
+      mip_count - 1);
+
   auto* mem = REX_KERNEL_MEMORY();
   out->format = host.format;
   out->width = ((width + bw - 1) / bw) * bw;
@@ -504,6 +513,7 @@ bool DecodeGuestTexture(const uint32_t words[6], DecodedTexture* out) {
     // Mip 0 goes through GetMipLocation too: textures <= 16 texels store their base level packed
     // inside a 32x32 tile at a block offset.
     uint32_t addr = info.GetMipLocation(m, &ox, &oy, true);
+    if (m) addr = info.memory.mip_address + layout.mip_offsets_bytes[std::min(m, layout.packed_level)];
     auto ext = info.GetMipExtent(m, true);
     uint32_t pitch_blocks = m == 0 ? info.extent.block_pitch_h : ext.block_pitch_h;
     uint32_t mw = std::max(width >> m, 1u), mh = std::max(height >> m, 1u);
