@@ -331,7 +331,7 @@ index 1c74034..391583b 100644
  {
      uint index = cubeMapData.cubeMapIndex;
 diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.cpp
-index 698a418..22c3210 100644
+index 698a418..c4dbe85 100644
 --- a/XenosRecomp/shader_recompiler.cpp
 +++ b/XenosRecomp/shader_recompiler.cpp
 @@ -17,12 +17,12 @@ static constexpr const char* USAGE_TYPES[] =
@@ -711,7 +711,18 @@ index 698a418..22c3210 100644
  
      const auto constantTableContainer = reinterpret_cast<const ConstantTableContainer*>(shaderData + shaderContainer->constantTableOffset);
      constantTableData = reinterpret_cast<const uint8_t*>(&constantTableContainer->constantTable);
-@@ -1171,15 +1332,6 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1152,7 +1313,9 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+ 
+             if (constantInfo->registerCount > 1)
+             {
+-                uint32_t tailCount = (isPixelShader ? 224 : 256) - constantInfo->registerIndex;
++                // GTA V: pixel shaders read all 256 registers too (224 cut deferredLightParams[4] at c223
++                // to its first register: the deferred sun's direction and colour read as 0, no sunlight).
++                uint32_t tailCount = 256 - constantInfo->registerIndex;
+ 
+                 println("#define {}(INDEX) select((INDEX) < {}, vk::RawBufferLoad<float4>(g_PushConstants.{}ShaderConstants + ({} + min(INDEX, {})) * 16, 0x10), 0.0)",
+                     constantName, tailCount, shaderName, constantInfo->registerIndex.get(), tailCount - 1);
+@@ -1171,15 +1334,6 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
  
          case RegisterSet::Sampler:
          {
@@ -727,7 +738,7 @@ index 698a418..22c3210 100644
              samplers.emplace(constantInfo->registerIndex, constantName);
              break;
          }
-@@ -1187,6 +1339,20 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1187,6 +1341,20 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
          }
      }
  
@@ -748,7 +759,16 @@ index 698a418..22c3210 100644
      out += "\n#else\n\n";
  
      println("cbuffer {}ShaderConstants : register(b{}, space4)", isPixelShader ? "Pixel" : "Vertex", isPixelShader ? 1 : 0);
-@@ -1221,24 +1387,18 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1210,7 +1378,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+ 
+             if (constantInfo->registerCount > 1)
+             {
+-                uint32_t tailCount = (isPixelShader ? 224 : 256) - constantInfo->registerIndex;
++                uint32_t tailCount = 256 - constantInfo->registerIndex;
+                 println("#define {0}(INDEX) select((INDEX) < {1}, {0}[min(INDEX, {2})], 0.0)", constantName, tailCount, tailCount - 1);
+             }
+         }
+@@ -1221,24 +1389,18 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
      out += "cbuffer SharedConstants : register(b2, space4)\n";
      out += "{\n";
  
@@ -782,7 +802,7 @@ index 698a418..22c3210 100644
      }
  
      out += "\tDEFINE_SHARED_CONSTANTS();\n";
-@@ -1288,6 +1448,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1288,6 +1450,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
          out += "#endif\n";
  
          auto pixelShader = reinterpret_cast<const PixelShader*>(shader);
@@ -790,7 +810,7 @@ index 698a418..22c3210 100644
          if (pixelShader->outputs & PIXEL_SHADER_OUTPUT_COLOR0)
              out += ",\n\tout float4 oC0 : SV_Target0";
          if (pixelShader->outputs & PIXEL_SHADER_OUTPUT_COLOR1)
-@@ -1302,6 +1463,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1302,6 +1465,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
      else
      {
          auto vertexShader = reinterpret_cast<const VertexShader*>(shader);
@@ -798,7 +818,7 @@ index 698a418..22c3210 100644
          for (uint32_t i = 0; i < vertexShader->vertexElementCount; i++)
          {
              union
-@@ -1314,6 +1476,12 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1314,6 +1478,12 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
  
              const char* usageType = USAGE_TYPES[uint32_t(vertexElement.usage)];
  
@@ -811,7 +831,7 @@ index 698a418..22c3210 100644
          #ifdef UNLEASHED_RECOMP
              if ((vertexElement.usage == DeclUsage::TexCoord && vertexElement.usageIndex == 2 && isMetaInstancer) ||
                  (vertexElement.usage == DeclUsage::Position && vertexElement.usageIndex == 1))
-@@ -1335,8 +1503,6 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1335,8 +1505,6 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
  
              println("in {0} i{1}{2} : {3}{2},", usageType, USAGE_VARIABLES[uint32_t(vertexElement.usage)],
                  uint32_t(vertexElement.usageIndex), USAGE_SEMANTICS[uint32_t(vertexElement.usage)]);
@@ -820,7 +840,7 @@ index 698a418..22c3210 100644
          }
  
      #ifdef UNLEASHED_RECOMP
-@@ -1345,6 +1511,10 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1345,6 +1513,10 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
              out += "\tin uint iVertexId : SV_VertexID,\n";
              out += "\tin uint iInstanceId : SV_InstanceID,\n";
          }
@@ -831,7 +851,7 @@ index 698a418..22c3210 100644
      #endif
  
          out += "\tout float4 oPos : SV_Position";
-@@ -1464,13 +1634,18 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1464,13 +1636,18 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
              print("\tfloat4 r{} = ", i);
              if (isPixelShader && i == ((shader->fieldC >> 8) & 0xFF))
              {
@@ -851,7 +871,7 @@ index 698a418..22c3210 100644
          #endif
              else
              {
-@@ -1482,6 +1657,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1482,6 +1659,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
      out += "\tint a0 = 0;\n";
      out += "\tint aL = 0;\n";
      out += "\tbool p0 = false;\n";
@@ -859,7 +879,7 @@ index 698a418..22c3210 100644
      out += "\tfloat ps = 0.0;\n";
      if (isPixelShader)
      {
-@@ -1612,6 +1788,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1612,6 +1790,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
              uint32_t sequence = 0;
              bool shouldReturn = false;
              bool shouldCloseCurlyBracket = false;
@@ -867,7 +887,7 @@ index 698a418..22c3210 100644
  
              switch (cfInstr.opcode)
              {
-@@ -1623,15 +1800,35 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1623,15 +1802,35 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                  shouldReturn = (cfInstr.opcode == ControlFlowOpcode::ExecEnd);
                  break;
  
@@ -904,7 +924,7 @@ index 698a418..22c3210 100644
  
              case ControlFlowOpcode::CondExecPred:
              case ControlFlowOpcode::CondExecPredEnd:
-@@ -1639,6 +1836,13 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1639,6 +1838,13 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                  count = cfInstr.condExecPred.count;
                  sequence = cfInstr.condExecPred.sequence;
                  shouldReturn = (cfInstr.opcode == ControlFlowOpcode::CondExecPredEnd);
@@ -918,7 +938,7 @@ index 698a418..22c3210 100644
                  break;
  
              case ControlFlowOpcode::LoopStart:
-@@ -1792,6 +1996,13 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1792,6 +1998,13 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                  instructionCode += 3;
              }
  
@@ -932,7 +952,7 @@ index 698a418..22c3210 100644
              if (shouldReturn)
              {
                  if (isPixelShader)
-@@ -1804,11 +2015,47 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1804,11 +2017,47 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                      out += '{';
  
                      indent();
@@ -981,7 +1001,7 @@ index 698a418..22c3210 100644
                  #ifdef UNLEASHED_RECOMP
                      specConstantsMask |= SPEC_CONSTANT_ALPHA_TO_COVERAGE;
  
-@@ -1832,7 +2079,13 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1832,7 +2081,13 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                      if (!hasMtxProjection)
                  #endif
                      {
